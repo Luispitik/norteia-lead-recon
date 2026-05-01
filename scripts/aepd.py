@@ -14,10 +14,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
-from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import CacheConfig, SourceStatus, cache_get, cache_set, emit_observation, http_get, normalize_nif
@@ -27,7 +25,7 @@ AEPD_SEARCH = "https://www.aepd.es/dpd/buscar.html?nif={nif}"
 AEPD_SEARCH_NAME = "https://www.aepd.es/dpd/buscar.html?razon_social={name}"
 
 
-def lookup_dpo(nif: Optional[str] = None, razon_social: Optional[str] = None) -> dict:
+def lookup_dpo(nif: str | None = None, razon_social: str | None = None) -> dict:
     """
     Returns:
         {
@@ -61,7 +59,7 @@ def lookup_dpo(nif: Optional[str] = None, razon_social: Optional[str] = None) ->
 
     status, body = http_get(url, timeout=15)
     if status not in (200, 302):
-        SourceStatus.mark("AEPD", f"http-{status}")
+        SourceStatus.mark("AEPD", "http_error", error=f"HTTP {status}")
         emit_observation("source_unavailable", {"source": "AEPD", "status": status})
         result = {"registered": False, "source": None, "method": method, "error": f"http-{status}"}
         cache_set(CACHE, cache_key, result)

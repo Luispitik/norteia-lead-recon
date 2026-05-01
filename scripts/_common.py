@@ -12,11 +12,10 @@ import re
 import sys
 import time
 import unicodedata
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Optional
-
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -31,17 +30,17 @@ PROJECTS_REGISTRY_PATH = HOME / ".claude" / "skills" / "_projects.json"
 
 def today_dir() -> Path:
     """Returns the cache dir for today, creating it if needed."""
-    d = CACHE_ROOT / datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    d = CACHE_ROOT / datetime.now(UTC).strftime("%Y-%m-%d")
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
 def now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def now_compact() -> str:
-    return datetime.now(timezone.utc).strftime("%H%M%S")
+    return datetime.now(UTC).strftime("%H%M%S")
 
 
 # ---------------------------------------------------------------------------
@@ -50,7 +49,7 @@ def now_compact() -> str:
 @dataclass
 class CacheConfig:
     namespace: str
-    ttl_seconds: Optional[int] = 60 * 60 * 24  # 24h default; None = forever
+    ttl_seconds: int | None = 60 * 60 * 24  # 24h default; None = forever
 
 
 def _cache_key(namespace: str, key: str) -> Path:
@@ -61,7 +60,7 @@ def _cache_key(namespace: str, key: str) -> Path:
     return d / f"{safe}.json"
 
 
-def cache_get(cfg: CacheConfig, key: str) -> Optional[Any]:
+def cache_get(cfg: CacheConfig, key: str) -> Any | None:
     p = _cache_key(cfg.namespace, key)
     if not p.exists():
         return None
@@ -306,7 +305,7 @@ def resolve_sector(input_str: str) -> dict:
     return {"input": input_str, "cnae": [], "matched_via": "none", "label": None}
 
 
-def province_code(name: str) -> Optional[str]:
+def province_code(name: str) -> str | None:
     """Normalizes Spanish province name to INE 2-digit code. Returns None if not found."""
     mapping = load_cnae_mapping().get("_provinceCodes", {})
     norm = normalize_razon_social(name or "")
@@ -321,13 +320,13 @@ def province_code(name: str) -> Optional[str]:
 # ---------------------------------------------------------------------------
 # HTTP helper (no external deps, urllib only)
 
-def http_get(url: str, headers: Optional[dict] = None, timeout: int = 15) -> tuple[int, str]:
+def http_get(url: str, headers: dict | None = None, timeout: int = 15) -> tuple[int, str]:
     """
     Returns (status_code, body_text). Never raises on HTTP errors —
     callers decide what to do with the status code.
     """
-    import urllib.request
     import urllib.error
+    import urllib.request
     req = urllib.request.Request(url, headers=headers or {"User-Agent": "norteia-lead-recon/0.1"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -361,19 +360,64 @@ def write_html_twin(mode: str, html: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Source availability registry (set by sources at runtime)
+# Source availability registry (set by sources + orchestrators at runtime)
 
 class SourceStatus:
-    """Singleton-ish status tracker. Sources push their up/down status here."""
-    _status: dict[str, str] = {}
+    """Per-source status tracker with typed reasons.
+
+    A source NEVER fails silently. The orchestrator must be able to read this
+    snapshot and tell the operator *why* a source contributed 0 results — caved
+    network, hit zero in the search window, or wasn't executed at all because
+    a precondition was missing. Conflating those three is the bug that produced
+    leadReconStats.lastTotal:0 in v0.1.0 with no visible cause.
+
+    Status vocabulary (the only allowed values):
+      - "ok"            : responded with results
+      - "empty_window"  : responded fine but the query window was empty
+      - "network_error" : URLError, DNS failure, timeout
+      - "http_error"    : HTTP status != 2xx
+      - "parse_error"   : response received, couldn't be parsed
+      - "not_executed"  : precondition missing (e.g. no Overpass tag, no bbox)
+      - "down"          : adapter-internal failure that doesn't fit above
+    """
+
+    _ALLOWED = (
+        "ok", "empty_window", "network_error", "http_error",
+        "parse_error", "not_executed", "down",
+    )
+
+    _entries: dict[str, dict] = {}
 
     @classmethod
-    def mark(cls, source: str, status: str) -> None:
-        cls._status[source] = status
+    def mark(
+        cls,
+        source: str,
+        status: str,
+        count: int = 0,
+        reason: str = "",
+        error: str = "",
+    ) -> None:
+        if status not in cls._ALLOWED:
+            # Be strict — typos in status names defeat the whole point
+            raise ValueError(
+                f"SourceStatus.mark: invalid status {status!r} for {source!r}. "
+                f"Allowed: {cls._ALLOWED}"
+            )
+        cls._entries[source] = {
+            "status": status,
+            "count": int(count),
+            "reason": reason,
+            "error": error,
+        }
 
     @classmethod
-    def snapshot(cls) -> dict[str, str]:
-        return dict(cls._status)
+    def reset(cls) -> None:
+        cls._entries = {}
+
+    @classmethod
+    def snapshot(cls) -> dict[str, dict]:
+        """Deep copy of the current per-source status map."""
+        return {k: dict(v) for k, v in cls._entries.items()}
 
 
 if __name__ == "__main__":
